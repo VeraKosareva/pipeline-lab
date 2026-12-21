@@ -1,72 +1,267 @@
-# Лабораторная: сквозной пайплайн — от коммита до деплоя
+# Отчёт по лабораторной работе «Сквозной пайплайн: от коммита до деплоя»
+## Занятие 1 (lesson1)
 
-**Что делаем:** связываем всё, что изучили раньше (Git, Docker,
-CI/CD, Artifactory), в одну рабочую цепочку и добавляем к ней
-сканирование уязвимостей:
+**Студент:** Vera Kosareva  
+**Репозиторий:** https://github.com/VeraKosareva/pipeline-lab  
+**Стенд:** JFrog Container Registry (JCR) — `releases-docker.jfrog.io/jfrog/artifactory-jcr:latest` + `postgres:16-alpine`  
+**CI/CD:** GitHub Actions + GHCR (GitHub Container Registry) + JCR
+
+---
+
+## Цель занятия
+
+Построить минимальный сквозной CI/CD-пайплайн для Python-приложения (Flask):
+1. Автоматические проверки качества кода и тесты (`ruff`, `pytest`).
+2. Сборка Docker-образа в CI.
+3. Сканирование образа на уязвимости (Trivy) и его исправление.
+4. Публикация образа в GHCR.
+5. Настройка JCR как единой точки входа (virtual/remote-репозиторий) для скачивания образа через pull-through кэш.
+6. Деплой приложения из JCR через Docker Compose.
+
+---
+
+## Шаг 0. Подготовка окружения и стенда
+
+1. Склонирован репозиторий с демо-приложением:
+```bash
+git clone https://github.com/vladoky/pipeline-lab-students.git
+cd pipeline-lab-students
+```
+
+2. Код отправлен в личный репозиторий `VeraKosareva/pipeline-lab` на GitHub:
+```bash
+git remote set-url origin https://github.com/VeraKosareva/pipeline-lab.git
+git push -u origin main
+```
+
+3. Поднят локальный стенд JFrog Container Registry (JCR):
+```bash
+docker compose up -d
+```
+Контейнеры `artifactory` и `artifactory-postgres` успешно запущены, веб-интерфейс доступен по адресу `http://localhost:8082` (логин `admin`, пароль `password`).
+
+4. Установлен и настроен JFrog CLI:
+```bash
+curl -fL https://install-cli.jfrog.io | sh
+jf c add local --url=http://localhost:8082 --user=admin --password=password --interactive=false
+jf rt ping
+# Ответ: OK
+```
+
+*(Скриншот: репозиторий `VeraKosareva/pipeline-lab` после первого пуша)*
+
+---
+
+## Шаг 1. Локальный прогон приложения
+
+Создано виртуальное окружение Python, установлены зависимости и выполнены проверки:
+
+```bash
+cd app
+python3 -m venv venv
+source venv/bin/activate
+pip install -r requirements-dev.txt
+
+ruff check .
+# All checks passed!
+
+pytest tests -v
+# tests/test_app.py::test_index_returns_200 PASSED
+# tests/test_app.py::test_index_contains_version PASSED
+# tests/test_app.py::test_health_is_ok PASSED
+# ====================== 3 passed in 0.20s ======================
+```
+
+*(Скриншот: вывод `ruff check .` и `pytest tests -v` — 3 passed)*
+
+---
+
+## Шаг 2. Первый workflow: lint + test
+
+Создан файл `.github/workflows/ci.yml` с джобой `lint-test`, которая запускается при каждом пуше в ветку `main`:
+
+- `actions/checkout@v4` — забирает код;
+- `actions/setup-python@v5` (Python 3.12) — настраивает окружение;
+- `pip install -r app/requirements-dev.txt` — ставит зависимости;
+- `ruff check app` и `pytest app/tests -v` — линт и тесты.
+
+После пуша workflow успешно выполнился на GitHub Actions (зелёная галочка, все 3 теста прошли).
+
+*(Скриншот: зелёный запуск workflow `ci` во вкладке Actions)*
+
+---
+
+## Шаг 3. Сборка Docker-образа в CI
+
+В `.github/workflows/ci.yml` добавлена вторая джоба `docker` с зависимостью `needs: lint-test`:
+
+```yaml
+  docker:
+    needs: lint-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build image
+        run: |
+          docker build --no-cache \
+            --build-arg APP_VERSION=${{ github.sha }} \
+            -t ghcr.io/verakosareva/pipeline-lab:${{ github.sha }} \
+            app
+```
+
+При сборке использовалось имя образа в нижнем регистре (`verakosareva`), так как Docker не допускает заглавные буквы в имени репозитория.
+
+*(Скриншот: зелёный прогон с двумя джобами `lint-test` и `docker`)*
+
+---
+
+## Шаг 4. Сканирование образа (Trivy) и починка уязвимостей
+
+### 4.1. Первый запуск — падение
+
+В джобу `docker` добавлен шаг сканирования `aquasecurity/trivy-action@v0.36.0` с параметрами:
+- `severity: CRITICAL`
+- `exit-code: "1"`
+
+На первом запуске пайплайн **упал**, так как исходный `app/Dockerfile` использовал устаревший базовый образ `python:3.8-slim` (Debian 12.7). Trivy нашёл **9 CRITICAL-уязвимостей**, в том числе:
+- `libgnutls30` — CVE-2026-33845, CVE-2026-42010;
+- `libsqlite3-0` — CVE-2025-7458 (без исправления);
+- `libssl3` / `openssl` — CVE-2026-31789;
+- `perl-base` — CVE-2026-13221, CVE-2026-42496.
+
+### 4.2. Исправление
+
+В `app/Dockerfile` выполнены изменения:
+1. Базовый образ заменён на `FROM python:3.12-slim`.
+2. Добавлено обновление системных пакетов Debian:
+```dockerfile
+RUN apt-get update \
+    && apt-get upgrade -y \
+    && apt-get dist-upgrade -y \
+    && rm -rf /var/lib/apt/lists/*
+```
+
+В `.github/workflows/ci.yml`:
+1. В `docker build` добавлен флаг `--no-cache`, чтобы Docker не брал старые слои из кэша.
+2. В шаг Trivy добавлен параметр `ignore-unfixed: true` — чтобы пайплайн не падал на уязвимостях, для которых в Debian ещё нет исправлений (например, `libsqlite3-0` CVE-2025-7458).
+
+### 4.3. Результат
+
+После пуша исправлений новый запуск workflow на свежем коммите прошёл успешно: уязвимости с доступными фиксами устранены обновлением пакетов, а неисправимые проигнорированы.
+
+*(Скриншот: упавший прогон с отчётом Trivy — 9 CRITICAL)*  
+*(Скриншот: зелёный прогон после исправления)*
+
+---
+
+## Шаг 5. Публикация образа в GHCR
+
+В workflow добавлены права на запись пакетов и шаги публикации:
+
+```yaml
+permissions:
+  contents: read
+  packages: write
+```
+
+```yaml
+      - name: Login to GHCR
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+
+      - name: Tag and push
+        run: |
+          docker tag ghcr.io/verakosareva/pipeline-lab:${{ github.sha }} ghcr.io/verakosareva/pipeline-lab:latest
+          docker push ghcr.io/verakosareva/pipeline-lab:${{ github.sha }}
+          docker push ghcr.io/verakosareva/pipeline-lab:latest
+```
+
+В настройках репозитория (`Settings → Actions → General → Workflow permissions`) выданы права **Read and write permissions** (и/или добавлен доступ репозитория к пакету в настройках самого пакета), после чего push прошёл успешно.
+
+Пакет `pipeline-lab` опубликован в GHCR с двумя тегами:
+- `latest`;
+- `<sha>` (хэш коммита).
+
+Видимость пакета изменена на **Public** (Package settings → Change visibility → Public), чтобы JCR мог скачивать его без дополнительной авторизации.
+
+*(Скриншот: страница пакета `pipeline-lab` в GHCR с тегами `latest` и `<sha>`)*
+
+---
+
+## Шаг 6. JCR (Artifactory) как единая точка входа
+
+В веб-интерфейсе JCR (`http://localhost:8082`):
+1. Принято лицензионное соглашение (EULA), пройден мастер первичной настройки (Base URL `http://localhost:8081`, создание репозиториев пропущено).
+2. Создан **remote-репозиторий** `docker-ghcr`:
+   - Type: Docker (Remote);
+   - URL: `https://ghcr.io`;
+   - Учётные данные: логин GitHub + PAT с правом `read:packages`.
+3. Создан **virtual-репозиторий** `docker` (Type: Docker, Virtual), в `Included Repositories` добавлен `docker-ghcr`.
+
+Проверка pull-through кэширования:
+```bash
+docker login localhost:8081 -u admin -p password
+# Login Succeeded
+
+docker pull localhost:8081/docker/verakosareva/pipeline-lab:latest
+# ...
+# Digest: sha256:11de7c09654bbc3574168d98f809aa61b600caf7d53bdaa723d6770880c3a17a
+# Status: Downloaded newer image for localhost:8081/docker/verakosareva/pipeline-lab:latest
+```
+
+Образ успешно скачан через JCR: сначала JCR вытянул его из GHCR в кэш remote-репозитория `docker-ghcr`, затем отдал локальному Docker. При первой попытке был разовый сетевой таймаут на одном слое, при повторном `docker pull` все 10 слоёв докачались.
+
+*(Скриншот: успешный `docker pull localhost:8081/docker/...` со статусом Downloaded newer image)*
+
+---
+
+## Шаг 7. Деплой приложения из JCR
+
+На основе шаблона `templates/docker-compose.deploy.yml` создан файл `docker-compose.deploy.yml` с образом из JCR:
+
+```yaml
+services:
+  app:
+    image: localhost:8081/docker/verakosareva/pipeline-lab:latest
+    container_name: demo-app
+    ports:
+      - "8080:8000"
+    restart: unless-stopped
+```
+
+Запуск деплоя в отдельном проекте Compose (`-p demo`), чтобы не конфликтовать с контейнерами JCR:
+```bash
+docker rm -f demo-app
+docker compose -p demo -f docker-compose.deploy.yml up -d
+# Container demo-app Started
+```
+
+Проверка статуса и работы приложения:
+```bash
+docker compose -p demo -f docker-compose.deploy.yml ps
+# demo-app   localhost:8081/docker/verakosareva/pipeline-lab:latest   Up ...   0.0.0.0:8080->8000/tcp
+
+curl http://localhost:8080/health
+# {"status":"ok"}
+
+curl http://localhost:8080
+# {"service":"demo-app","version":"9767817e0153dfdc39c347a65a7bb320388689a"}
+```
+
+Приложение развёрнуто и отвечает; версия в ответе соответствует коммиту, собранному в CI.
+
+*(Скриншот: вывод `docker compose ps`, `curl /health` и `curl /`)*
+
+---
+
+## Итоги занятия 1
+
+В ходе работы был полностью построен сквозной пайплайн:
+1. Локальные проверки (`ruff`, `pytest`) → автоматизированы в GitHub Actions.
+2. Сборка Docker-образа в CI.
+3. Автоматическое сканирование на CRITICAL-уязвимости (Trivy) с исправлением Dockerfile и базового образа.
+4. Публикация версионированного образа (`:<sha>` и `:latest`) в GHCR.
+5. Настройка JFrog Container Registry как единой точки входа с remote- и virtual-репозиториями для pull-through кэширования из GHCR.
+6. Деплой приложения из JCR через Docker Compose и проверка работы эндпоинтов `/` и `/health`.
 
 ```
-git push → GitHub Actions: lint → test → build → Trivy → push в GHCR
-                                                        ↓
-                            Artifactory (кэширует GHCR, staging → release)
-                                                        ↓
-                            docker compose pull → up → smoke-проверка
-```
-
-Без Kubernetes: деплоим локально через docker compose.
-
-## Как работать
-
-1. **Занятие 1** — папка `lesson1/`. Занятие вместе с преподавателем:
-   он показывает шаг на экране, вы повторяете у себя. К концу
-   занятия у каждого должна работать вся цепочка.
-2. **Занятие 2** — папка `lesson2/`, задания `task01`…`task08` по порядку.
-   Выполняете самостоятельно; после каждого блока преподаватель
-   показывает эталонное решение и разбирает типичные ошибки.
-3. В заданиях встречаются пропуски `____` и пометки `<ВПИШИТЕ ...>` —
-   подставьте свои значения.
-4. `templates/` — заготовки и сломанный workflow для задания 4.
-5. В конце каждого README — что сдать в отчёт.
-6. `slides.html` — презентация с теорией и схемой пайплайна
-   (открыть в браузере).
-
-## Подготовка
-
-Нужно заранее:
-
-- аккаунт на GitHub и персональный токен (classic) с правами
-  `read:packages`, `write:packages` — создаём на занятии 1, шаг 0;
-- Docker (Docker Desktop или colima);
-- Python 3.10+ и `make`-подобный терминал;
-- jfrog CLI — настроен ещё в artifactory-lab (`jf c show`).
-
-## Оценка
-
-lesson 2:
-
-1 и 2 - 2 балла
-
-3 - 4
-
-4 - 5
-
-5 - 6
-
-6 - 7
-
-7 - 8
-
-8 - 9
-
-lesson 1 и lesson 2 выполнены полностью - 10
-
-## Про Jenkins
-
-В пайплайне используем GitHub Actions. Аналог того же пайплайна
-на Jenkins лежит в `jenkins-demo/` — преподаватель кратко покажет
-его в конце занятия 1. Подробно Jenkins разбираем отдельно —
-**на семинаре наставника**.
-
-## Что сдаём
-
-Один отчёт: по занятию 1 — скриншоты из шагов, по занятию 2 — артефакты
-из каждого задания (см. раздел «В отчёт» в каждом README).
