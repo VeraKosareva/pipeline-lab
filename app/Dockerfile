@@ -1,8 +1,8 @@
 # ВНИМАНИЕ: базовый образ устарел специально — на занятии Trivy покажет,
 # чем это грозит, и мы починим его вместе с преподавателем (занятие 1, шаг 4).
-FROM python:3.12-slim
+FROM python:3.13-slim
 
-RUN apt-get update && apt-get upgrade -y \
+RUN apt-get update && apt-get dist-upgrade -y \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
