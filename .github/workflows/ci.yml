@@ -4,6 +4,10 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+  packages: write
+
 jobs:
   lint-test:
     runs-on: ubuntu-latest
@@ -40,9 +44,18 @@ jobs:
             app
 
       - name: Scan image with Trivy
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@0.36.0
         with:
           image-ref: ghcr.io/verakosareva/pipeline-lab:${{ github.sha }}
           severity: CRITICAL
           ignore-unfixed: true
           exit-code: "1"
+
+      - name: Login to GHCR
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+
+      - name: Tag and push
+        run: |
+          docker tag ghcr.io/verakosareva/pipeline-lab:${{ github.sha }} ghcr.io/verakosareva/pipeline-lab:latest
+          docker push ghcr.io/verakosareva/pipeline-lab:${{ github.sha }}
+          docker push ghcr.io/verakosareva/pipeline-lab:latest
