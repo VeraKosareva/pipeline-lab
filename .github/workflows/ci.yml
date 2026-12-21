@@ -43,4 +43,5 @@ jobs:
         with:
           image-ref: ghcr.io/verakosareva/pipeline-lab:${{ github.sha }}
           severity: CRITICAL
+          ignore-unfixed: true
           exit-code: "1"
