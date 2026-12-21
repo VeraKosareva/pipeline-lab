@@ -29,11 +29,12 @@ jobs:
     needs: lint-test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v4
 
       - name: Build image
         run: |
-          docker build \
+          docker build --no-cache \
             --build-arg APP_VERSION=${{ github.sha }} \
             -t ghcr.io/verakosareva/pipeline-lab:${{ github.sha }} \
             app
