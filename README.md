@@ -265,4 +265,59 @@ curl http://localhost:8080
 6. Деплой приложения из JCR через Docker Compose и проверка работы эндпоинтов `/` и `/health`.
 
 ```
+## task01-cache — кэширование pip-зависимостей и Docker-слоев
 
+### Цель
+Ускорить выполнение CI-пайплайна за счет переиспользования:
+1. pip-зависимостей между запусками (кэш `actions/setup-python`).
+2. слоёв Docker-образа (кэш GitHub Actions через Buildx).
+
+### Что изменено в `.github/workflows/ci.yml`
+
+1. В джобе `lint-test` в шаг `Setup Python` добавлен кэш pip:
+```yaml
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: 'pip'
+          cache-dependency-path: 'app/requirements-dev.txt'
+```
+
+2. В джобе `docker` сборка переведена на `docker/setup-buildx-action@v3` и `docker/build-push-action@v6` с кэшем слоёв в GitHub Actions:
+```yaml
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: app
+          tags: ghcr.io/verakosareva/pipeline-lab:${{ github.sha }}
+          build-args: APP_VERSION=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          load: true
+```
+Параметр `load: true` оставляет собранный образ в Docker-демоне, чтобы следующий шаг (Trivy) мог его просканировать. Флаг `--no-cache` убран, чтобы кэш слоев работал.
+
+### Результаты сравнения прогонов
+
+| Показатель | Первый прогон (#16, `ce5dacc`) | Второй прогон (#17, `a856122`) |
+|---|---|---|
+| Total duration | 1m 55s | 54s |
+| Джоба `lint-test` | 10s | 8s |
+| Джоба `docker` | 1m 24s | 30s |
+| Шаг `Build image` | ~24s | 4s |
+| Docker Build: Cached | 0% | 38% |
+
+Во втором прогоне изменился только `README.md`, поэтому пересобрался лишь слой `COPY . .`, а базовый образ, `apt-get` и `pip install` внутри Dockerfile были взяты из кэша (Build summary: `Cached: 38%`, `Duration: 3s`). В `lint-test` pip-пакеты также подтянулись из кэша.
+
+### Вывод
+
+Кэширование в GitHub Actions работает:
+- `cache: 'pip'` ускоряет установку Python-зависимостей;
+- `cache-from/cache-to: type=gha` ускоряет сборку Docker-образа за счет переиспользования неизмененных слоев;
+- общее время пайплайна сократилось с **1m 55s** до **54s** (примерно в 2 раза), а джоба `docker` — с **1m 24s** до **30s**.
+
+```
