@@ -341,3 +341,11 @@ docker exec demo-app-010 python -c "import urllib.request; print(urllib.request.
 # {"service":"demo-app","version":"0.1.0"}
 docker exec demo-app-010 python -c "import urllib.request; print(urllib.request.urlopen('http://localhost:8000/health').read().decode())"
 # {"status":"ok"}
+```
+
+## task03-trivyignore — работа с HIGH-находками
+
+- В `.github/workflows/ci.yml` для Trivy задана severity `CRITICAL,HIGH` и подключен `ignore-unfixed: true`.
+- Большинство HIGH-находок в базовом образе имеют статус `affected` и пустое поле `Fixed Version` — исправления для них в Debian/upstream еще не выпущены, поэтому починить их сразу нельзя.
+- Для известной неисправимой на тот момент уязвимости `CVE-2025-7458` (`libsqlite3-0`) создан `.trivyignore` с обоснованием и подключен через `trivyignores: .trivyignore`.
+- В логе Trivy видно: `Found ignorefile '.trivyignore'`, `Report Summary` — 0 уязвимостей, workflow зеленый.
