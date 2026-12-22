@@ -265,3 +265,4 @@ curl http://localhost:8080
 6. Деплой приложения из JCR через Docker Compose и проверка работы эндпоинтов `/` и `/health`.
 
 ```
+
