@@ -349,3 +349,71 @@ docker exec demo-app-010 python -c "import urllib.request; print(urllib.request.
 - Большинство HIGH-находок в базовом образе имеют статус `affected` и пустое поле `Fixed Version` — исправления для них в Debian/upstream еще не выпущены, поэтому починить их сразу нельзя.
 - Для известной неисправимой на тот момент уязвимости `CVE-2025-7458` (`libsqlite3-0`) создан `.trivyignore` с обоснованием и подключен через `trivyignores: .trivyignore`.
 - В логе Trivy видно: `Found ignorefile '.trivyignore'`, `Report Summary` — 0 уязвимостей, workflow зеленый.
+Вот готовый кусок отчёта для `lesson2` — сначала по `task04-broken-pipeline`, а ниже на всякий случай ещё и блок для `task03-trivyignore` (если ещё не добавила в `README.md`). Можно скопировать целиком в конец `README.md` или `REPORT-lesson2.md`.
+
+--- 
+## task04-broken-pipeline — диагностика и починка сломанного пайплайна
+
+Исходный шаблон `templates/ci-broken.yml` содержал три намеренные ошибки. Они были найдены по логам GitHub Actions и исправлены по очереди.
+
+### Ошибка 1. Неверные отступы YAML
+
+**Симптом:** workflow вообще не запускается / падает на этапе парсинга файла.
+
+**Причина:** строка `- run: ruff check app` была сдвинута вправо относительно остальных шагов:
+
+```yaml
+      - run: pip install -r app/requirements-dev.txt
+        - run: ruff check app
+      - run: pytest app/tests -v
+```
+
+**Исправление:** все шаги списка `steps` выровнены на один уровень:
+
+```yaml
+      - run: pip install -r app/requirements-dev.txt
+      - run: ruff check app
+      - run: pytest app/tests -v
+```
+
+### Ошибка 2. Заглавные буквы в имени Docker-образа
+
+**Симптом:** падение на шаге `docker build` с ошибкой:
+
+```text
+invalid reference format: repository name must be lowercase
+```
+
+**Причина:** в переменной `env` имя образа содержало заглавные буквы (`DEMO-APP`). Docker/OCI требуют имя репозитория только в нижнем регистре.
+
+**Исправление:** имя репозитория заменено на `demo-app`, добавлен шаг приведения полного имени образа к нижнему регистру:
+
+```yaml
+      - name: Lowercase image name
+        run: echo "IMAGE_LC=$(echo $IMAGE | tr '[:upper:]' '[:lower:]')" >> $GITHUB_ENV
+```
+
+Далее сборка и тегирование используют `${{ env.IMAGE_LC }}`.
+
+### Ошибка 3. Отсутствие авторизации перед push в GHCR
+
+**Симптом:** падение на шаге публикации:
+
+```text
+denied: denied
+```
+
+**Причина:** в workflow не было шага `docker login ghcr.io` перед `push`, поэтому registry отклонял загрузку.
+
+**Исправление:** добавлен шаг логина с `GITHUB_TOKEN`:
+
+```yaml
+      - name: Login to GHCR
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+```
+
+### Итог
+
+После устранения всех трёх проблем workflow `broken.yml` успешно прошел: `lint-test` (ruff + pytest) и `docker` (build, Trivy scan, login, push образа `ghcr.io/verakosareva/demo-app`). После проверки файл `broken.yml` удален, чтобы не дублировать основной `ci.yml`.
+
+
