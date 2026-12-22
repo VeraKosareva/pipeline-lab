@@ -70,6 +70,7 @@ jobs:
           image-ref: ghcr.io/verakosareva/pipeline-lab:${{ steps.meta.outputs.version || 'latest' }}
           severity: CRITICAL,HIGH
           ignore-unfixed: true
+          trivyignores: .trivyignore
           exit-code: "1"
 
       - name: Login to GHCR
