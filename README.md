@@ -321,4 +321,23 @@ curl http://localhost:8080
 - `cache-from/cache-to: type=gha` ускоряет сборку Docker-образа за счет переиспользования неизмененных слоев;
 - общее время пайплайна сократилось с **1m 55s** до **54s** (примерно в 2 раза), а джоба `docker` — с **1m 24s** до **30s**.
 
-```
+## task02-tag-version — сборка образа по git-тегу
+
+- В `.github/workflows/ci.yml` добавлен триггер на теги `v*`.
+- Подключен `docker/metadata-action@v5`, который формирует теги:
+  - `sha-<хэш>`
+  - `{{version}}` из semver-тега (`v0.1.0` → `0.1.0`)
+  - `latest` для `main` и релизных тегов `v*`
+- `APP_VERSION` передается в образ из метаданных.
+
+После пуша тега `v0.1.0` в GHCR появились теги: `0.1.0`, `latest`, `sha-de530bf`.
+
+Проверка образа через JCR:
+
+```bash
+docker pull localhost:8081/docker/verakosareva/pipeline-lab:0.1.0
+docker run -d --name demo-app-010 -p 8090:8000 localhost:8081/docker/verakosareva/pipeline-lab:0.1.0
+docker exec demo-app-010 python -c "import urllib.request; print(urllib.request.urlopen('http://localhost:8000').read().decode())"
+# {"service":"demo-app","version":"0.1.0"}
+docker exec demo-app-010 python -c "import urllib.request; print(urllib.request.urlopen('http://localhost:8000/health').read().decode())"
+# {"status":"ok"}
