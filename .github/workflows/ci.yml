@@ -19,6 +19,8 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: 'pip'
+          cache-dependency-path: 'app/requirements-dev.txt'
 
       - name: Install dependencies
         run: pip install -r app/requirements-dev.txt
@@ -36,12 +38,18 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
       - name: Build image
-        run: |
-          docker build --no-cache \
-            --build-arg APP_VERSION=${{ github.sha }} \
-            -t ghcr.io/verakosareva/pipeline-lab:${{ github.sha }} \
-            app
+        uses: docker/build-push-action@v6
+        with:
+          context: app
+          tags: ghcr.io/verakosareva/pipeline-lab:${{ github.sha }}
+          build-args: APP_VERSION=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          load: true
 
       - name: Scan image with Trivy
         uses: aquasecurity/trivy-action@v0.36.0
