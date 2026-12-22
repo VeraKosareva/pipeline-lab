@@ -264,7 +264,8 @@ curl http://localhost:8080
 5. Настройка JFrog Container Registry как единой точки входа с remote- и virtual-репозиториями для pull-through кэширования из GHCR.
 6. Деплой приложения из JCR через Docker Compose и проверка работы эндпоинтов `/` и `/health`.
 
-```
+--- 
+
 ## task01-cache — кэширование pip-зависимостей и Docker-слоев
 
 ### Цель
