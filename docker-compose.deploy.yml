@@ -1,8 +1,6 @@
-# Деплой приложения: образ приезжает НЕ из GHCR напрямую,
-# а через Artifactory (виртуальный docker-репозиторий).
 services:
   app:
-    image: localhost:8081/docker/verakosareva/pipeline-lab:latest
+    image: localhost:8081/docker-release-local/pipeline-lab:1.0.0
     container_name: demo-app
     ports:
       - "8080:8000"
