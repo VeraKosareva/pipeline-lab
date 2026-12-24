@@ -1,4 +1,4 @@
-# Отчёт по лабораторной работе «Сквозной пайплайн: от коммита до деплоя»
+# Отчет по лабораторной работе "Сквозной пайплайн: от коммита до деплоя"
 ## Занятие 1 (lesson1)
 
 **Студент:** Vera Kosareva  
@@ -461,4 +461,57 @@ build-args: |
    - `smoke` — 10 попыток `curl /health` завершились ошибкой, после чего джоба вывела логи контейнера и упала с кодом 1.
 3. Поломка откачена командой `git revert HEAD --no-edit`, изменения отправлены в `main`.
 4. В run #33 все три джобы снова зеленые.
+   
+---
+## task_06: Promotion (staging → release)
+
+**Цель:** продвинуть Docker-образ `pipeline-lab:1.0.0` из staging в release через JFrog CLI и задеплоить его.
+
+### Выполненные шаги
+
+- **Подготовка образа в staging**
+  - `docker pull` исходного образа
+  - `docker tag` → `docker-staging-local/pipeline-lab:1.0.0`
+  - `docker push` в staging
+  - Образ в `docker-staging-local`
+
+- **Promotion в release**
+  - Команда: `jf rt docker-promote pipeline-lab docker-staging-local docker-release-local --source-tag=1.0.0 --target-tag=1.0.0 --copy=true`
+  - Результат: `[Info] Promoted image pipeline-lab to: docker-release-local repository.`
+  - Образ скопирован в `docker-release-local` (в staging остался благодаря `--copy=true`)
+
+- **Проверка в release**
+  - `jf rt s "docker-release-local/*"` → найден `manifest.json` для `1.0.0` и все слои
+  - Образ присутствует в release
+
+- **Переключение деплоя**
+  - В `docker-compose.deploy.yml` изменён тег: `0.1.0` → `1.0.0`
+  - Деплой указывает на release-образ
+
+- **Пересоздание контейнера**
+  - `docker rm -f demo-app`
+  - `docker-compose -f docker-compose.deploy.yml up -d`
+  - `docker ps` → `demo-app` запущен с образом `docker-release-local/pipeline-lab:1.0.0`
+  - Контейнер работает из release
+
+- **Проверка приложения**
+  - `curl http://localhost:8080/health` (или браузер) → приложение отвечает
+  - Работоспособность подтверждена
+
+---
+
+### Ответ на вопрос
+
+- **`docker push` сразу в release** — образ попадает в прод без проверки (риск ошибок/уязвимостей).
+- **Promotion** — управляемый процесс: staging → проверка (тесты, сканирование) → release.
+- **Преимущества:** контроль качества, аудит, безопасность (в release только проверенные образы).
+
+---
+
+### Итог
+
+- Образ `pipeline-lab:1.0.0` продвинут в `docker-release-local`
+- Деплой переключен на release-репозиторий
+- Контейнер `demo-app` запущен и работает
+- Promotion обеспечивает контроль качества перед выпуском в production
 
